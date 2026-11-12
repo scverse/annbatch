@@ -19,12 +19,14 @@ and this project adheres to [Semantic Versioning][].
 - `rng` must be a {class}`numpy.random.Generator` in {class}`~annbatch.abc.Sampler`
 - `preload_to_gpu` now only applies to `cupy` handling in-memory instead of loading the {class}`torch.Tensor` to the GPU. We recommend calling We recommend `.cuda(non_blocking=True, **kwargs)`.
 - `copy.copy` of a {class}`~annbatch.abc.Sampler` now raises {class}`TypeError`: a shallow copy shares the sampler's random number generator and state. Use `copy.deepcopy`.
+- Seeded output of {class}`~annbatch.samplers.RandomSampler`, {class}`~annbatch.samplers.ClassSampler` and {class}`~annbatch.samplers.WeightedClassSampler` differs from 0.3.1, since each pass now draws from its own generator (see Fixed).
 
 ### Fixed
 
 - A {class}`~annbatch.samplers.ClassSampler` or {class}`~annbatch.samplers.WeightedClassSampler` deep-copied or pickled during a pass refused every later `mask` change.
 - A {class}`~annbatch.samplers.DistributedSampler` copied during a pass reported the wrong number of batches afterwards.
 - A {class}`~annbatch.Loader` copied or pickled during iteration refused every later dataset.
+- A pass of {class}`~annbatch.samplers.RandomSampler`, {class}`~annbatch.samplers.ClassSampler` or {class}`~annbatch.samplers.WeightedClassSampler` that was cut short (e.g. a `break` or `limit_train_batches`) changed every later pass. Each pass now draws from its own generator, seeded by one draw from `rng`.
 - Editing the `classes` categorical in place after building a {class}`~annbatch.samplers.ClassSampler` or {class}`~annbatch.samplers.WeightedClassSampler` reached the sampler, and its next `mask` change rebuilt the runs from the edited codes. Samplers now keep their own copy.
 
 ## [0.3.1]
