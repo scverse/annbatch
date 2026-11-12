@@ -637,3 +637,13 @@ def test_editing_classes_in_place_does_not_reach_the_sampler(sampler_cls: type[C
     assert all((s.start < 100) == (s.stop <= 100) for lr in sampler.sample(200) for s in lr["requests"]), (
         "a chunk spans both original classes"
     )
+
+
+def test_classes_is_read_only():
+    classes = pd.Categorical(np.repeat(["B", "T"], 100))
+    sampler = make_sampler(classes, num_samples=100)
+    assert sampler.classes.equals(classes)
+    with pytest.raises(ValueError, match="read-only"):
+        sampler.classes[0] = "T"
+    with pytest.raises(AttributeError):
+        sampler.classes = classes
