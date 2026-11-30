@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning][].
 
 ## [Unreleased]
 
+### Feature
+
+- {class}`~annbatch.Loader` now yields all `obsm` and `layers` that are passed in with an {class}`anndata.AnnData` object.
+
+### Breaking
+
+- `rng` must be a {class}`numpy.random.Generator` in {class}`~annbatch.abc.Sampler`
+
 ### Fixed
 
 - Editing the `classes` categorical in place after building a {class}`~annbatch.samplers.ClassSampler` or {class}`~annbatch.samplers.WeightedClassSampler` reached the sampler, and its next `mask` change rebuilt the runs from the edited codes. Samplers now keep their own copy.
@@ -24,7 +32,7 @@ and this project adheres to [Semantic Versioning][].
 
 ### Deprecated
 
-- Passing an integer seed as `rng` now seeds a generator from it with a {class}`FutureWarning`; pass a {class}`numpy.random.Generator` such as `np.random.default_rng(0)` instead.
+- Passing an integer seed as `rng` now seeds a generator from it with a {class}`FutureWarning` in {class}`~annbatch.abc.Sampler`; pass a {class}`numpy.random.Generator` such as `np.random.default_rng(0)` instead.
 
 ### Fixed
 
