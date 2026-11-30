@@ -32,7 +32,7 @@ Otherwise, be sure to install the `[remote]` extra for `zarr-python` to be able 
   | `jax-cuda12`  | Yields batches as 0-copy {class}`jax.Array`s on CUDA 12.                                                                                                                                                      |
   | `jax-cuda13`  | Yields batches as 0-copy {class}`jax.Array`s on CUDA 13.                                                                                                                                                      |
 
-`cupy` provides accelerated handling of the data via `preload_to_gpu` once it has been read off disk, and does not need to be used in conjunction with `torch`.
+`cupy` provides accelerated handling of the data via `preload_to_gpu` once it has been read off disk, and does not need to be used in conjunction with `torch` or `jax` (although the acceleration is considerable).
 `cupy` is also compatible with `rocm` (AMD) devices, although we do not provide an extra for installing.
 
 To install several extras at once:
