@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning][].
 ### Breaking
 
 - `rng` must be a {class}`numpy.random.Generator` in {class}`~annbatch.abc.Sampler`
+- `preload_to_gpu` now only applies to `cupy` handling in-memory instead of loading the {class}`torch.Tensor` to the GPU. We recommend calling We recommend `.cuda(non_blocking=True, **kwargs)`.
 
 ### Fixed
 
