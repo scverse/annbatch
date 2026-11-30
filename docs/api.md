@@ -75,4 +75,5 @@
 
    LoaderOutput
    LoadRequest
+   SparseChunks
 ```

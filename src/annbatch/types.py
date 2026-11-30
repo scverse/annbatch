@@ -22,6 +22,17 @@ type InputInMemoryArray_T = CSRContainer | np.ndarray
 type OutputInMemoryArray_T = sp.csr_matrix | np.ndarray | CupyCSRMatrix | CupyArray | Tensor | JaxArray | JAXCSRMatrix
 
 
+class SparseChunks(TypedDict):
+    """Chunk sizes (in elements) for the three arrays of a sparse (CSR/CSC) element.
+
+    Used as the value for a sparse element in the `chunks` argument of :func:`annbatch.write_sharded` and :meth:`annbatch.DatasetCollection.add_adatas`.
+    """
+
+    data: tuple[int]
+    indices: tuple[int]
+    indptr: tuple[int]
+
+
 class LoadRequest(TypedDict):
     """Load request from sampler.
 

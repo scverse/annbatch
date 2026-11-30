@@ -4,6 +4,7 @@ import math
 import re
 import warnings
 from collections import defaultdict
+from collections.abc import Mapping
 from functools import wraps
 from importlib.metadata import version
 from pathlib import Path
@@ -17,6 +18,7 @@ import pandas as pd
 import scipy.sparse as sp
 import zarr
 from anndata._core.sparse_dataset import BaseCompressedSparseDataset
+from anndata.acc import AdRef, GraphAcc, LayerAcc, MetaAcc, MultiAcc, RefAcc
 from anndata.experimental.backed import Dataset2D
 from dask.array.core import Array as DaskArray
 from humanfriendly import parse_size
@@ -27,11 +29,13 @@ from zarr.codecs import BloscCodec
 from annbatch.utils import split_given_size
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable, Mapping
+    from collections.abc import Callable, Generator, Iterable
     from os import PathLike
     from typing import Literal
 
     from zarr.abc.codec import BytesBytesCodec
+
+    from annbatch.types import SparseChunks
 
 V1_ENCODING = {"encoding-type": "annbatch-preshuffled", "encoding-version": "0.1.0"}
 
@@ -113,16 +117,101 @@ def _shard_size_param_to_n_obs(shard_size: int | str, elem) -> int:
     return max(1, int(target_bytes / bytes_per_row)) if bytes_per_row > 0 else 1
 
 
+def _acc_path(key: RefAcc | AdRef) -> str:
+    """Path (relative to the AnnData root) of the zarr element an accessor refers to."""
+    if isinstance(key, AdRef) and isinstance(key.acc, MetaAcc):  # e.g. A.obs["col"], A.var.index
+        return f"{key.acc.dim}/{'_index' if key.idx is None else key.idx}"
+    if isinstance(key, LayerAcc):
+        return "X" if key.k is None else f"layers/{key.k}"
+    if isinstance(key, MultiAcc):
+        return f"{key.dim}m/{key.k}"
+    if isinstance(key, GraphAcc):
+        return f"{key.dim}p/{key.k}"
+    raise TypeError(
+        f"`chunks` keys must be accessors of whole elements (e.g. `A.X`, `A.layers[k]`, `A.obsm[k]`, `A.obs[col]`), got {key!r}"
+    )
+
+
+def _validate_chunking(
+    n_obs_per_chunk: int | None,
+    shard_size: int | str | None,
+    chunks: Mapping | None,
+    shards: Mapping | None,
+) -> None:
+    """Either (`n_obs_per_chunk`, `shard_size`) or (`chunks`, `shards`) must be used, together and not mixed."""
+    obs_style = n_obs_per_chunk is not None or shard_size is not None
+    explicit_style = chunks is not None or shards is not None
+    if obs_style == explicit_style:  # both or neither
+        raise ValueError(
+            "Use either `n_obs_per_chunk` and `shard_size` together, or `chunks` and `shards` together (setting the former pair to `None`)."
+        )
+    if obs_style and (n_obs_per_chunk is None or shard_size is None):
+        raise ValueError("`n_obs_per_chunk` and `shard_size` must be used together.")
+    if explicit_style:
+        if chunks is None or shards is None:
+            raise ValueError("`chunks` and `shards` must be used together.")
+        if set(chunks) != set(shards):
+            raise ValueError("`chunks` and `shards` must have the same keys.")
+
+
+def _check_shards(chunk: tuple[int, ...], shard: tuple[int, ...], what: str) -> None:
+    if len(chunk) != len(shard) or any(c < 1 for c in chunk) or any(s % c for c, s in zip(chunk, shard, strict=True)):
+        raise ValueError(
+            f"For {what}, `shards` {shard} must have positive entries that are multiples of `chunks` {chunk}."
+        )
+
+
+def _dense_chunk_kwargs(chunks: tuple[int, ...], shards: tuple[int, ...], elem) -> dict[str, tuple[int, ...]]:
+    if len(chunks) != elem.ndim:
+        raise ValueError(f"`chunks` {chunks} has {len(chunks)} entries but the array is {elem.ndim}D.")
+    _check_shards(tuple(chunks), tuple(shards), "a dense array")
+    return {"chunks": tuple(chunks), "shards": tuple(shards)}
+
+
+def _write_sparse_with_chunks(
+    store: zarr.Group, name: str, elem, iospec, chunks: SparseChunks, shards: SparseChunks, compressors
+) -> None:
+    # anndata's sparse writer applies one set of kwargs to all three arrays, so write them ourselves
+    keys = {"data", "indices", "indptr"}
+    for what, d in (("chunks", chunks), ("shards", shards)):
+        if not isinstance(d, Mapping) or set(d) != keys or any(len(v) != 1 for v in d.values()):
+            raise ValueError(
+                f"`{what}` for a sparse array must be a dict with exactly the keys {sorted(keys)} and 1-tuple values."
+            )
+    for k in keys:
+        _check_shards(tuple(chunks[k]), tuple(shards[k]), f"sparse array part {k!r}")
+    g = store.require_group(name)
+    g.attrs.update(
+        {
+            "encoding-type": iospec.encoding_type,
+            "encoding-version": iospec.encoding_version,
+            "shape": list(elem.shape),
+        }
+    )
+    minor = elem.shape[1 if elem.format == "csr" else 0]
+    for k in keys:
+        arr = getattr(elem, k)
+        if k == "indices":  # mirrors write_csr_csc_indices_with_min_possible_dtype
+            arr = arr.astype(np.dtype(np.min_scalar_type(minor).str))
+        kw = {"chunks": chunks[k], "shards": shards[k], "compressors": compressors}
+        ad.io.write_elem(g, k, arr, dataset_kwargs=kw)
+
+
 def write_sharded(
     group: zarr.Group,
     adata: ad.AnnData,
     *,
-    n_obs_per_chunk: int = 64,
-    shard_size: int | str = "1GB",
+    n_obs_per_chunk: int | None = 64,
+    chunks: Mapping[RefAcc | AdRef, tuple[int, ...] | SparseChunks] | None = None,
+    shard_size: int | str | None = "1GB",
+    shards: Mapping[RefAcc | AdRef, tuple[int, ...] | SparseChunks] | None = None,
     compressors: Iterable[BytesBytesCodec] = (BloscCodec(cname="lz4", clevel=3, shuffle="shuffle"),),
     key: str | None = None,
 ):
     """Write a sharded zarr store from a single AnnData object.
+
+    Use either `n_obs_per_chunk` and `shard_size` together, or `chunks` and `shards` together.
+    The former pair has defaults, so pass `n_obs_per_chunk=None, shard_size=None` to use `chunks` and `shards`.
 
     Parameters
     ----------
@@ -131,21 +220,68 @@ def write_sharded(
         adata
             The source anndata object
         n_obs_per_chunk
-            Number of observations per chunk. For dense arrays this directly sets the first-axis chunk size.
+            Number of observations per chunk, applied to `X`, `layers`, `obsm` and `obsp` arrays only. For dense arrays this directly sets the first-axis chunk size.
             For sparse arrays it is converted to element counts using the average non-zero elements per row of the matrix being written.
+        chunks
+            Explicit chunking of arbitrary elements, keyed by :mod:`anndata.acc` accessor, e.g. `{A.X: (64, 1000), A.obsm["emb"]: (128, 16), A.obs["depth"]: (1000,)}`.
+            Keys can be any accessor of a whole element: `A.X`, `A.layers[k]`, `A.obsm[k]`, `A.varm[k]`, `A.obsp[k]`, `A.varp[k]`, or a column/index of `A.obs`/`A.var`.
+            Only the listed elements are chunked and sharded; everything else is written with the defaults.
+            Dense arrays take a tuple with one entry per dimension.
+            Sparse arrays take a :class:`annbatch.types.SparseChunks` dict with exactly the keys `indices`, `indptr` and `data`, each a 1-tuple chunk size in elements, e.g. `{A.X: {"data": (4096,), "indices": (4096,), "indptr": (64,)}}`.
+            Must be used with `shards`.
+        shards
+            Explicit shard shapes with the same keys and format as `chunks`; every entry must be a positive multiple of the corresponding chunk entry.
+            Must be used with `chunks`.
         shard_size
             Number of observations per shard, or a size string (e.g. ``'1GB'``, ``'512MB'``).
             If a size string is provided, the observation count is derived independently for each array element from its uncompressed bytes-per-row so that every shard stays close to the target size.
             For dense arrays the resolved count directly sets the first-axis shard size.
             For sparse arrays it is converted to element counts using the average non-zero elements per row of the matrix being written.
+            Must be used with `n_obs_per_chunk`.
         compressors
             The compressors to pass to `zarr`.
         key
             The key to which this object should be written - by default the root, in which case the *entire* store (not just the group) is cleared first.
     """
+    _validate_chunking(n_obs_per_chunk, shard_size, chunks, shards)
+    chunks_by_path: dict[str, Any] = {}
+    shards_by_path: dict[str, Any] = {}
+    for acc, c in (chunks or {}).items():
+        if acc not in adata:
+            raise ValueError(f"`chunks` key {acc!r} not found in `adata`.")
+        chunks_by_path[_acc_path(acc)] = c
+        shards_by_path[_acc_path(acc)] = shards[acc]
+    base = f"/{key.strip('/')}" if key else ""
+    matched: set[str] = set()
     with ad.settings.override(write_csr_csc_indices_with_min_possible_dtype=True):
 
-        def callback(
+        def callback_chunks(
+            write_func: ad.experimental.Write,
+            store: zarr.Group,
+            elem_name: str,
+            elem: ad.typing.RWAble,
+            dataset_kwargs: Mapping[str, Any],
+            *,
+            iospec: ad.experimental.IOSpec,
+        ):
+            path = f"{store.name.rstrip('/')}/{elem_name}".removeprefix(base).lstrip("/")
+            if path in chunks_by_path:
+                matched.add(path)
+                if iospec.encoding_type in {"csr_matrix", "csc_matrix"}:
+                    _write_sparse_with_chunks(
+                        store, elem_name, elem, iospec, chunks_by_path[path], shards_by_path[path], compressors
+                    )
+                    return
+                if iospec.encoding_type != "array":
+                    raise ValueError(f"Cannot chunk {path!r} of encoding type {iospec.encoding_type!r}.")
+                dataset_kwargs = {
+                    **dataset_kwargs,
+                    **_dense_chunk_kwargs(chunks_by_path[path], shards_by_path[path], elem),
+                    "compressors": compressors,
+                }
+            write_func(store, elem_name, elem, dataset_kwargs=dataset_kwargs)
+
+        def callback_n_obs(
             write_func: ad.experimental.Write,
             store: zarr.Group,
             elem_name: str,
@@ -191,8 +327,13 @@ def write_sharded(
                 }
             write_func(store, elem_name, elem, dataset_kwargs=dataset_kwargs)
 
+        callback = callback_n_obs if chunks is None else callback_chunks
         ad.experimental.write_dispatched(group, "/" if key is None else key, adata, callback=callback)
         zarr.consolidate_metadata(group.store)
+        if unmatched := set(chunks_by_path) - matched:
+            warnings.warn(
+                f"`chunks` for {sorted(unmatched)} were not applied (unsupported element type).", stacklevel=2
+            )
 
 
 def _estimate_bytes_per_obs_row(
@@ -660,8 +801,10 @@ class DatasetCollection:
         load_adata: Callable[[zarr.Group | h5py.Group | PathLike[str] | str], ad.AnnData] = _default_load_adata,
         groupby: str | Iterable[str] | None = None,
         var_subset: Iterable[str] | None = None,
-        n_obs_per_chunk: int = 64,
-        shard_size: int | str = "1GB",
+        n_obs_per_chunk: int | None = 64,
+        chunks: Mapping[RefAcc | AdRef, tuple[int, ...] | SparseChunks] | None = None,
+        shard_size: int | str | None = "1GB",
+        shards: Mapping[RefAcc | AdRef, tuple[int, ...] | SparseChunks] | None = None,
         zarr_compressor: Iterable[BytesBytesCodec] = (BloscCodec(cname="lz4", clevel=3, shuffle="shuffle"),),
         h5ad_compressor: Literal["gzip", "lzf"] | None = "gzip",
         dataset_size: int | str = "20GB",
@@ -698,6 +841,12 @@ class DatasetCollection:
             n_obs_per_chunk
                 Number of observations per zarr chunk. For dense arrays this is used directly as the first-axis chunk size.
                 For sparse arrays it is converted to element counts using the average number of non-zero elements per row of the matrix being written.
+            chunks
+                Fine-grained chunking of arbitrary elements keyed by :mod:`anndata.acc` accessor, e.g. `{A.X: (64, 1000), A.obsm["emb"]: (128, 16)}`. See :func:`annbatch.write_sharded`.
+                Must be used with `shards`, and instead of `n_obs_per_chunk` / `shard_size` (set those to `None`).
+            shards
+                Explicit shard shapes with the same keys and format as `chunks`. See :func:`annbatch.write_sharded`.
+                For non-dense arrays on disk like categoricals, sparse, awkward etc. only sparse is supported for custom chunking via a dictionary of `indptr`, `indices`, and `data`.
             shard_size
                 Number of observations per zarr shard, or a size string (e.g. ``'1GB'``).
                 If a size string is provided, the number of obersevations per zarr shard is estimated automatically.
@@ -747,6 +896,7 @@ class DatasetCollection:
             ...    load_adata=read_lazy_x_and_obs_only,
             ...)
         """
+        _validate_chunking(n_obs_per_chunk, shard_size, chunks, shards)
         if rng is None:
             rng = np.random.default_rng()
         adata_paths = list(adata_paths)
@@ -756,7 +906,9 @@ class DatasetCollection:
             "groupby": groupby,
             "load_adata": load_adata,
             "n_obs_per_chunk": n_obs_per_chunk,
+            "chunks": chunks,
             "shard_size": shard_size,
+            "shards": shards,
             "zarr_compressor": zarr_compressor,
             "h5ad_compressor": h5ad_compressor,
             "shuffle_chunk_size": shuffle_chunk_size,
@@ -777,8 +929,10 @@ class DatasetCollection:
         groupby: list[str] | None = None,
         load_adata: Callable[[PathLike[str] | str], ad.AnnData] = _default_load_adata,
         var_subset: Iterable[str] | None = None,
-        n_obs_per_chunk: int = 64,
-        shard_size: int | str = "1GB",
+        n_obs_per_chunk: int | None = 64,
+        chunks: Mapping[RefAcc | AdRef, tuple[int, ...] | SparseChunks] | None = None,
+        shard_size: int | str | None = "1GB",
+        shards: Mapping[RefAcc | AdRef, tuple[int, ...] | SparseChunks] | None = None,
         zarr_compressor: Iterable[BytesBytesCodec] = (BloscCodec(cname="lz4", clevel=3, shuffle="shuffle"),),
         h5ad_compressor: Literal["gzip", "lzf"] | None = "gzip",
         dataset_size: int | str = "20GB",
@@ -812,6 +966,11 @@ class DatasetCollection:
             n_obs_per_chunk
                 Number of observations per zarr chunk. For dense arrays this is used directly as the first-axis chunk size.
                 For sparse arrays it is converted to element counts using the average number of non-zero elements per row of the matrix being written.
+            chunks
+                Fine-grained chunking of arbitrary elements keyed by :mod:`anndata.acc` accessor, e.g. `{A.X: (64, 1000), A.obsm["emb"]: (128, 16)}`. See :func:`annbatch.write_sharded`.
+                Must be used with `shards`, and instead of `n_obs_per_chunk` / `shard_size` (set those to `None`).
+            shards
+                Explicit shard shapes with the same keys and format as `chunks`. See :func:`annbatch.write_sharded`.
             shard_size
                 Number of observations per zarr shard, or a size string (e.g. ``'1GB'``).
                 If a size string is provided, the number of obersevations per zarr shard is estimated automatically.
@@ -857,14 +1016,14 @@ class DatasetCollection:
         adata_concat = _lazy_load_adata(adata_paths, load_adata=load_adata, var_subset=var_subset, merge=merge)
         adata_concat.obs_names_make_unique()
         dataset_size = min(adata_concat.shape[0], dataset_size)
-        chunks = _create_chunks_for_shuffling(
+        shuffle_chunks = _create_chunks_for_shuffling(
             adata_concat.shape[0],
             rng=rng,
             shuffle_chunk_size=shuffle_chunk_size,
             shuffle=shuffle,
             shuffle_n_obs_per_dataset=dataset_size,
         )
-        for i, chunk in enumerate(tqdm(chunks, desc="Creating dataset collection")):
+        for i, chunk in enumerate(tqdm(shuffle_chunks, desc="Creating dataset collection")):
             # np.sort: It's more efficient to access elements sequentially from dask arrays
             # The data will be shuffled later on, we just want the elements at this point
             adata_chunk = adata_concat[np.sort(chunk), :].copy()
@@ -879,8 +1038,10 @@ class DatasetCollection:
                 write_sharded(
                     self._group,
                     adata_chunk,
-                    n_obs_per_chunk=min(n_obs_per_chunk, adata_chunk.shape[0]),
+                    n_obs_per_chunk=None if n_obs_per_chunk is None else min(n_obs_per_chunk, adata_chunk.shape[0]),
+                    chunks=chunks,
                     shard_size=shard_size,
+                    shards=shards,
                     compressors=zarr_compressor,
                     key=f"{DATASET_PREFIX}_{i}",
                 )
@@ -899,8 +1060,10 @@ class DatasetCollection:
         adata_paths: Iterable[PathLike[str]] | Iterable[str],
         groupby: list[str] | None = None,
         load_adata: Callable[[PathLike[str] | str], ad.AnnData] = ad.read_h5ad,
-        n_obs_per_chunk: int = 64,
-        shard_size: int | str = "1GB",
+        n_obs_per_chunk: int | None = 64,
+        chunks: Mapping[RefAcc | AdRef, tuple[int, ...] | SparseChunks] | None = None,
+        shard_size: int | str | None = "1GB",
+        shards: Mapping[RefAcc | AdRef, tuple[int, ...] | SparseChunks] | None = None,
         zarr_compressor: Iterable[BytesBytesCodec] = (BloscCodec(cname="lz4", clevel=3, shuffle="shuffle"),),
         h5ad_compressor: Literal["gzip", "lzf"] | None = "gzip",
         shuffle_chunk_size: int = 1000,
@@ -926,6 +1089,11 @@ class DatasetCollection:
             n_obs_per_chunk
                 Number of observations per zarr chunk. For dense arrays this is used directly as the first-axis chunk size.
                 For sparse arrays it is converted to element counts using the average number of non-zero elements per row of the matrix being written.
+            chunks
+                Fine-grained chunking of arbitrary elements keyed by :mod:`anndata.acc` accessor, e.g. `{A.X: (64, 1000), A.obsm["emb"]: (128, 16)}`. See :func:`annbatch.write_sharded`.
+                Must be used with `shards`, and instead of `n_obs_per_chunk` / `shard_size` (set those to `None`).
+            shards
+                Explicit shard shapes with the same keys and format as `chunks`. See :func:`annbatch.write_sharded`.
             shard_size
                 Number of observations per zarr shard, or a size string (e.g. ``'1GB'``).
                 If a size string is provided, the number of obersevations per zarr shard is estimated automatically.
@@ -969,7 +1137,7 @@ class DatasetCollection:
                 groupby=groupby,
             )
         _validate_anndatas_and_maybe_get_bytes_per_row([adata_concat] + [self._group[k] for k in self._dataset_keys])
-        chunks = _create_chunks_for_shuffling(
+        shuffle_chunks = _create_chunks_for_shuffling(
             adata_concat.shape[0],
             rng=rng,
             shuffle_chunk_size=shuffle_chunk_size,
@@ -979,7 +1147,7 @@ class DatasetCollection:
 
         adata_concat.obs_names_make_unique()
         for dataset, chunk in tqdm(
-            zip(self._dataset_keys, chunks, strict=True),
+            zip(self._dataset_keys, shuffle_chunks, strict=True),
             total=len(self._dataset_keys),
             desc="Extending dataset collection",
         ):
@@ -999,8 +1167,10 @@ class DatasetCollection:
                 write_sharded(
                     self._group,
                     adata,
-                    n_obs_per_chunk=min(n_obs_per_chunk, adata.shape[0]),
+                    n_obs_per_chunk=None if n_obs_per_chunk is None else min(n_obs_per_chunk, adata.shape[0]),
+                    chunks=chunks,
                     shard_size=shard_size,
+                    shards=shards,
                     compressors=zarr_compressor,
                     key=dataset,
                 )

@@ -757,3 +757,100 @@ def test_dataset_collection_obs_columns(adata_with_h5_path_different_var_space, 
         assert set(res.columns) == set(expected)
         for col in expected:
             pd.testing.assert_series_equal(res[col], h5_obs_all[col])
+
+
+def test_chunks_generalist_dense_and_sparse(tmp_path: Path):
+    from anndata.acc import A
+
+    adata = ad.AnnData(
+        sp.random(40, 8, density=0.5, format="csr", dtype="f4"),
+        obs=pd.DataFrame({"depth": np.arange(40.0)}, index=[f"c{i}" for i in range(40)]),
+        obsm={"e": np.ones((40, 4), "f4")},
+        varm={"v": np.ones((8, 4), "f4")},
+        layers={"d": np.ones((40, 8), "f4")},
+    )
+    z = zarr.open_group(tmp_path / "c.zarr", mode="w", zarr_format=3)
+    write_sharded(
+        z,
+        adata,
+        n_obs_per_chunk=None,
+        shard_size=None,
+        chunks={
+            A.X: {"data": (7,), "indices": (5,), "indptr": (3,)},
+            A.layers["d"]: (5, 4),
+            A.obsm["e"]: (10, 2),
+            A.varm["v"]: (3, 2),
+            A.obs["depth"]: (6,),
+        },
+        shards={
+            A.X: {"data": (14,), "indices": (10,), "indptr": (6,)},
+            A.layers["d"]: (20, 8),
+            A.obsm["e"]: (20, 4),
+            A.varm["v"]: (6, 2),
+            A.obs["depth"]: (36,),
+        },
+    )
+    assert (z["X/data"].chunks, z["X/indices"].chunks, z["X/indptr"].chunks) == ((7,), (5,), (3,))
+    assert z["X/data"].shards == (14,)
+    assert z["layers/d"].chunks == (5, 4)
+    assert z["layers/d"].shards == (20, 8)
+    assert z["obsm/e"].chunks == (10, 2)
+    assert z["varm/v"].chunks == (3, 2)
+    assert z["obs/depth"].chunks == (6,)
+    np.testing.assert_array_equal(ad.io.read_elem(z["X"]).toarray(), adata.X.toarray())
+    np.testing.assert_array_equal(ad.io.read_elem(z["obs/depth"]), adata.obs["depth"].to_numpy())
+
+
+_KW = {"n_obs_per_chunk": None, "shard_size": None}
+_SP_C = {"data": (7,), "indices": (5,), "indptr": (3,)}
+_SP_S = {"data": (14,), "indices": (10,), "indptr": (6,)}
+
+
+@pytest.mark.parametrize(
+    ("match", "kwargs"),
+    [
+        pytest.param("either", lambda A: {"chunks": {A.X: _SP_C}, "shards": {A.X: _SP_S}}, id="mixing-styles"),
+        pytest.param("either", lambda A: _KW, id="neither"),
+        pytest.param("together", lambda A: {"chunks": {A.X: _SP_C}, **_KW}, id="chunks-without-shards"),
+        pytest.param(
+            "together", lambda A: {"n_obs_per_chunk": 5, "shard_size": None}, id="n_obs_per_chunk-without-shard_size"
+        ),
+        pytest.param(
+            "same keys",
+            lambda A: {"chunks": {A.X: _SP_C}, "shards": {A.layers["l"]: (1, 1)}, **_KW},
+            id="different-keys",
+        ),
+        pytest.param(
+            "exactly the keys",
+            lambda A: {"chunks": {A.X: (5, 4)}, "shards": {A.X: (5, 4)}, **_KW},
+            id="wrong-sparse-keys",
+        ),
+        pytest.param(
+            "multiples",
+            lambda A: {"chunks": {A.X: _SP_C}, "shards": {A.X: {**_SP_S, "data": (15,)}}, **_KW},
+            id="not-multiples",
+        ),
+        pytest.param(
+            "not found",
+            lambda A: {"chunks": {A.layers["nope"]: (5, 4)}, "shards": {A.layers["nope"]: (5, 4)}, **_KW},
+            id="missing-element",
+        ),
+    ],
+)
+def test_chunks_shards_validation_sparse(tmp_path: Path, match, kwargs):
+    from anndata.acc import A
+
+    adata = ad.AnnData(sp.random(40, 8, density=0.5, format="csr", dtype="f4"))
+    z = zarr.open_group(tmp_path / "s.zarr", mode="w", zarr_format=3)
+    with pytest.raises(ValueError, match=match):
+        write_sharded(z, adata, **kwargs(A))
+
+
+@pytest.mark.parametrize("chunks", [(7, 3), (0, 3)], ids=["not-multiples", "zero-chunk"])
+def test_chunks_shards_validation_dense(tmp_path: Path, chunks):
+    from anndata.acc import A
+
+    dense = ad.AnnData(np.ones((40, 8), "f4"))
+    z = zarr.open_group(tmp_path / "s.zarr", mode="w", zarr_format=3)
+    with pytest.raises(ValueError, match="multiples"):
+        write_sharded(z, dense, chunks={A.X: chunks}, shards={A.X: (20, 3)}, **_KW)
