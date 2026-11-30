@@ -720,14 +720,8 @@ def test_yielded_splits_are_not_reshuffled(cls: type[Sampler]):
 @pytest.mark.parametrize("seed", [0, np.int64(0)], ids=["int", "np_integer"])
 @pytest.mark.parametrize("cls", [RandomSampler, ClassSampler])
 def test_a_seed_passed_as_rng_warns_and_seeds(cls: type[Sampler], seed: int):
-    # `rng=0` is falsy, so it used to be swapped for a fresh unseeded generator
-    with pytest.warns(FutureWarning, match="Passing a seed as rng is deprecated") as record:
-        seeded = _small_sampler(cls, rng=seed)
-    assert record[0].filename == __file__, "the warning must point at the caller, not into annbatch"
-    expected = _small_sampler(cls, rng=np.random.default_rng(0))
-    assert [_bounds(lr["requests"]) for lr in seeded.sample(200)] == [
-        _bounds(lr["requests"]) for lr in expected.sample(200)
-    ]
+    with pytest.raises(TypeError, match="rng must be a"):
+        _small_sampler(cls, rng=seed)
 
 
 @pytest.mark.parametrize("rng", [np.random.RandomState(0), True], ids=["random_state", "bool"])
