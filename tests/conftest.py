@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import random
 import subprocess
-from contextlib import nullcontext
-from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -14,7 +12,6 @@ import pandas as pd
 import pytest
 import scipy.sparse as sp
 import zarr
-from packaging.version import Version
 from scipy.sparse import random as sparse_random
 
 from annbatch import write_sharded
@@ -31,11 +28,10 @@ if find_spec("jax"):
 
 
 def load_x_obs_var(g: zarr.Group) -> ad.AnnData:
-    """Load only ``X``/``obs``/``var`` from a group, without the obsm/layers ``FutureWarning``.
+    """Load only ``X``/``obs``/``var`` from a group.
 
     Tests that don't exercise ``obsm``/``layers`` pass this as ``load_adata`` to opt out of the
-    (currently warning) default loader :func:`annbatch.utils.load_all_aligned`. TODO(obsm): once the
-    loader yields those elements, revisit the call sites of this helper to also cover them.
+    default loader :func:`annbatch.utils.load_all_aligned`.
     """
     var = g["var"]
     return ad.AnnData(
@@ -175,18 +171,13 @@ def maybe_mixed_dtype_collection(
     )
     is_mixed = bool(request.param)
     if is_mixed:
-        with (
-            ad.settings.override(auto_shard_zarr_v3=True, zarr_write_format=3)
-            if Version(version("anndata")) < Version("0.13")
-            else nullcontext()
-        ):
-            first = next(iter(collection))
-            new_X = first["X"][...].astype("f8")
-            del first["X"]
-            ad.io.write_elem(first, "X", new_X)
-            sparse_layer = ad.io.read_elem(first["layers"]["sparse"]).astype("int64")
-            del first["layers"]["sparse"]
-            ad.io.write_elem(first["layers"], "sparse", sparse_layer)
+        first = next(iter(collection))
+        new_X = first["X"][...].astype("f8")
+        del first["X"]
+        ad.io.write_elem(first, "X", new_X)
+        sparse_layer = ad.io.read_elem(first["layers"]["sparse"]).astype("int64")
+        del first["layers"]["sparse"]
+        ad.io.write_elem(first["layers"], "sparse", sparse_layer)
 
         datasets = list(collection)
         first_X_dtype = datasets[0]["X"].dtype

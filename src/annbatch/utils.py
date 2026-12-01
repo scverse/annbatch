@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import itertools
-import re
 import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol, overload
@@ -162,11 +161,6 @@ def _to_torch(input: OutputInMemoryArray_T, preload_to_gpu: bool) -> Tensor:
     """Convert to torch"""
     import torch
 
-    preload_to_gpu_warning_msg = (
-        "preload_to_gpu will only apply to cupy arrays for in-memory handling in the next minor release."
-        "You will be responsible for cpu-gpu transfers if cupy is not used. We recommend `.cuda(non_blocking=True, **kwargs)"
-    )
-
     if isinstance(input, sp.sparse.csr_matrix):
         # TODO: better way to toggle this off for "production" but on for tests?
         with torch.sparse.check_sparse_tensor_invariants(enable=False):
@@ -190,15 +184,9 @@ def _to_torch(input: OutputInMemoryArray_T, preload_to_gpu: bool) -> Tensor:
                         torch.from_numpy(input.data),
                         size=input.shape,
                     )
-            if preload_to_gpu:
-                warnings.warn(preload_to_gpu_warning_msg, FutureWarning, stacklevel=2)
-                return tensor.cuda(non_blocking=True)
             return tensor
     if isinstance(input, np.ndarray):
         tensor = torch.from_numpy(input)
-        if preload_to_gpu:
-            warnings.warn(preload_to_gpu_warning_msg, FutureWarning, stacklevel=2)
-            return tensor.cuda(non_blocking=True)
         return tensor
     if isinstance(input, CupyArray):
         return torch.from_dlpack(input)
@@ -213,32 +201,6 @@ def _to_torch(input: OutputInMemoryArray_T, preload_to_gpu: bool) -> Tensor:
                     size=input.shape,
                 )
     raise TypeError(f"Cannot convert {type(input)} to torch.Tensor")
-
-
-def warn_ignored_obs_aligned(adata: ad.AnnData, *, stacklevel: int) -> None:
-    """Warn that ``adata``'s observation-aligned ``obsm``/``layers`` elements are dropped for now, but will be loaded if present in the future.
-
-    The warning is emitted only once per unique message (mirroring anndata's ``warn_once``) so repeated
-    calls - e.g. over a whole collection via :meth:`Loader.add_adatas` - do not spam identical warnings.
-    """
-    ignored = [
-        f"{elem}/{key}"
-        for elem in ("obsm", "layers")
-        for key in getattr(adata, elem)
-        # a backed AnnData exposes a `None` key in `.layers` mirroring `X` (not a real layer); drop it
-        if key is not None
-    ]
-    if not ignored:
-        return
-    msg = (
-        "Only `X`, `obs`, and `var` are kept for now; the following observation-aligned elements are "
-        f"ignored: {sorted(ignored)}. A future release will additionally load and yield them if they are "
-        'uniformly present across `AnnData` objects i.e., every object has `obsm["pca"]` if even one has it. '
-        "To silence this warning, drop these elements beforehand (e.g. via a custom `load_adata`)."
-    )
-    warnings.warn(msg, FutureWarning, stacklevel=stacklevel + 1)
-    # Show this exact message only once (see anndata.utils.warn_once); `"once"` is unreliable in REPLs/notebooks.
-    warnings.filterwarnings("ignore", message=re.escape(msg), category=FutureWarning)
 
 
 def _read_backed(elem: zarr.Array | zarr.Group) -> Any:
@@ -276,3 +238,9 @@ def load_all_aligned(g: zarr.Group) -> ad.AnnData:
             if elem in g
         },
     )
+
+
+def _check_df_or_none(elem: object, name: str) -> pd.DataFrame | None:
+    if not isinstance(elem, pd.DataFrame | None):
+        raise TypeError(f"Expected DataFrame or None for {name}, not {type(elem)}")
+    return elem

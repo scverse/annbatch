@@ -10,9 +10,19 @@ and this project adheres to [Semantic Versioning][].
 
 ## [Unreleased]
 
+### Feature
+
+- {class}`~annbatch.Loader` now yields all `obsm` and `layers` that are passed in with an {class}`anndata.AnnData` object.
+
 ### Breaking
 
+- `rng` must be a {class}`numpy.random.Generator` in {class}`~annbatch.abc.Sampler`
+- `preload_to_gpu` now only applies to `cupy` handling in-memory instead of loading the {class}`torch.Tensor` to the GPU. We recommend calling We recommend `.cuda(non_blocking=True, **kwargs)`.
 - {class}`~annbatch.samplers.WeightedClassSampler` no longer subclasses {class}`~annbatch.samplers.ClassSampler`, since its batches mix classes. `isinstance(sampler, ClassSampler)` is now `False` for it; check `isinstance(sampler, (ClassSampler, WeightedClassSampler))` to accept both.
+
+### Fixed
+
+- Editing the `classes` categorical in place after building a {class}`~annbatch.samplers.ClassSampler` or {class}`~annbatch.samplers.WeightedClassSampler` reached the sampler, and its next `mask` change rebuilt the runs from the edited codes. Samplers now keep their own copy.
 
 ## [0.3.1]
 
@@ -24,7 +34,7 @@ and this project adheres to [Semantic Versioning][].
 
 ### Deprecated
 
-- Passing an integer seed as `rng` now seeds a generator from it with a {class}`FutureWarning`; pass a {class}`numpy.random.Generator` such as `np.random.default_rng(0)` instead.
+- Passing an integer seed as `rng` now seeds a generator from it with a {class}`FutureWarning` in {class}`~annbatch.abc.Sampler`; pass a {class}`numpy.random.Generator` such as `np.random.default_rng(0)` instead.
 
 ### Fixed
 
@@ -168,7 +178,6 @@ and this project adheres to [Semantic Versioning][].
 ## [0.0.5]
 
 - Fix bug with bringing the nullable/categorical columns into memory by default
-
 
 ### Breaking
 
