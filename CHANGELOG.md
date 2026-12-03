@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning][].
 ### Feature
 
 - {class}`~annbatch.Loader` now yields all `obsm` and `layers` that are passed in with an {class}`anndata.AnnData` object.
+- {meth}`~annbatch.Loader.add_dataset`, {meth}`~annbatch.Loader.add_adata` and their plural forms take a per-dataset `transform`, applied to that dataset's `X` rows each time they are read, before they are stacked with other datasets' rows. With the new `var` argument of {class}`~annbatch.Loader`, which fixes the features of every yielded `X`, datasets of different widths can share a loader: a sparse dataset added with its own `var` is placed by name by default.
+- {class}`~annbatch.RemapColumns`, a `transform` that moves a sparse dataset's columns onto a target feature list (the union of every dataset's `var_names`, as {func}`anndata.concat` with `join="outer"` would, or a model's gene vocabulary with `drop_missing=True`) without rewriting the data on disk.
 
 ### Breaking
 
