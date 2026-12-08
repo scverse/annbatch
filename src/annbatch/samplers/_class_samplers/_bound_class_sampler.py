@@ -16,7 +16,7 @@ from annbatch.samplers._utils import (
     validate_chunk_batch_preload_sizes,
 )
 
-from ._class_sampler import ClassSampler, _BatchClassPureSampler, _ClassRunSampler
+from ._class_sampler import ClassSampler, _ClassRunSampler
 from ._weighted_class_sampler import WeightedClassSampler
 
 if TYPE_CHECKING:
@@ -34,7 +34,7 @@ def _label_columns(index: pd.Index) -> list[pd.Index]:
     return [index.get_level_values(i) for i in range(index.nlevels)]
 
 
-class BoundClassSampler(_BatchClassPureSampler, _ClassRunSampler):
+class BoundClassSampler(_ClassRunSampler):
     """Replay a class sampler's per-batch classes on a second annotation.
 
     Batch ``i`` reads rows of a class matching inner batch ``i``'s class on the ``on`` columns, picked by
@@ -92,8 +92,10 @@ class BoundClassSampler(_BatchClassPureSampler, _ClassRunSampler):
     ):
         # TODO: support DistributedSampler through a public distributable interface that each sampler implements.
         # Here: distribute the inner like the primary, and optionally shard own rows per class (not if small).
-        # WeightedClassSampler still subclasses ClassSampler (deprecated) but mixes classes within a batch
-        if isinstance(inner_sampler, WeightedClassSampler) or not isinstance(inner_sampler, _BatchClassPureSampler):
+        # WeightedClassSampler is a ClassSampler but mixes classes within a batch; checked first so isinstance doesn't warn
+        if isinstance(inner_sampler, WeightedClassSampler) or not isinstance(
+            inner_sampler, (ClassSampler, BoundClassSampler)
+        ):
             raise TypeError(
                 f"inner_sampler must be a ClassSampler or BoundClassSampler, got {type(inner_sampler).__name__}."
             )

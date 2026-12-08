@@ -106,6 +106,12 @@ class _ClassRunSampler(_OpenPassTracking, Sampler):
     def shuffle(self) -> bool:
         return True
 
+    @property
+    def classes(self) -> pd.Categorical:
+        """The class of every observation. Read-only, so in-place edits raise."""
+        own = self._rle_manager._classes
+        return pd.Categorical.from_codes(own.codes, dtype=own.dtype, validate=False)
+
     def n_batches(self, n_obs: int) -> int:
         del n_obs  # determined by num_samples, not the loader size
         if self._drop_last:
@@ -147,18 +153,6 @@ class _ClassRunSampler(_OpenPassTracking, Sampler):
         """The load requests of one pass, drawn from ``rng``."""
 
 
-class _BatchClassPureSampler:
-    """A sampler whose every batch comes from a single class of :attr:`classes`."""
-
-    _rle_manager: RLEManager
-
-    @property
-    def classes(self) -> pd.Categorical:
-        """The class of every observation. Read-only, so in-place edits raise."""
-        own = self._rle_manager._classes
-        return pd.Categorical.from_codes(own.codes, dtype=own.dtype, validate=False)
-
-
 class _ClassSamplerMeta(ABCMeta):
     """Warns on WeightedClassSampler-vs-ClassSampler checks; remove with that inheritance."""
 
@@ -188,7 +182,7 @@ def _warn_weighted_subclasscheck(cls: type, subclass: type) -> bool:
     return ABCMeta.__subclasscheck__(cls, subclass)
 
 
-class ClassSampler(_BatchClassPureSampler, _ClassRunSampler, metaclass=_ClassSamplerMeta):
+class ClassSampler(_ClassRunSampler, metaclass=_ClassSamplerMeta):
     """Sample class-coherent batches with replacement.
 
     Every batch the :class:`~annbatch.Loader` yields is drawn from a single class:
