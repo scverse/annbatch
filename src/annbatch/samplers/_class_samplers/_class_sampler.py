@@ -17,7 +17,7 @@ from annbatch.samplers._utils import (
     validate_chunk_batch_preload_sizes,
     validate_mask_n_obs_and_resolve,
 )
-from annbatch.utils import split_given_size
+from annbatch.utils import _derive_rng, _OpenPassTracking, split_given_size
 
 from ._rle_manager import RLEManager
 
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from annbatch.types import LoadRequest
 
 
-class ClassSampler(Sampler):
+class ClassSampler(_OpenPassTracking, Sampler):
     """Sample class-coherent batches with replacement.
 
     Every batch the :class:`~annbatch.Loader` yields is drawn from a single class:
@@ -144,7 +144,6 @@ class ClassSampler(Sampler):
     _rng: np.random.Generator
     _drop_last: bool
     _rle_manager: RLEManager
-    _num_open_passes: int
 
     def __init__(
         self,
@@ -178,7 +177,6 @@ class ClassSampler(Sampler):
         self._rng = resolve_rng(rng)
         self._num_samples = num_samples
         self._drop_last = drop_last
-        self._num_open_passes = 0
         self._batch_size, self._chunk_size, self._preload_nchunks = batch_size, chunk_size, preload_nchunks
 
         # classes and their weights are mask-independent; kept so any mask can renormalize from them
@@ -234,17 +232,10 @@ class ClassSampler(Sampler):
         if worker_info is not None and worker_info.num_workers > 1:
             raise NotImplementedError("Multiple workers are not supported with ClassSampler.")
 
-        return self._count_open_pass()
+        # each pass draws from its own generator, so a pass cut short leaves the next unchanged
+        return self._track_pass(self._iter_requests(_derive_rng(self._rng, key=0)))
 
-    def _count_open_pass(self) -> Iterator[LoadRequest]:
-        """Mark this pass open so :attr:`mask` can refuse to move under it."""
-        self._num_open_passes += 1
-        try:
-            yield from self._iter_requests()
-        finally:
-            self._num_open_passes -= 1
-
-    def _iter_requests(self) -> Iterator[LoadRequest]:
+    def _iter_requests(self, rng: np.random.Generator) -> Iterator[LoadRequest]:
         n_slices, remainder = divmod(self._num_samples, self._chunk_size)
         if remainder > 0:
             n_slices += 1
@@ -253,8 +244,8 @@ class ClassSampler(Sampler):
         # chunks. Draw one class per group and repeat it across the group's chunks.
         group_chunks = self._batch_size // math.gcd(self._chunk_size, self._batch_size)
         n_groups = math.ceil(n_slices / group_chunks)
-        group_classes = self._rng.choice(self._rle_manager.codes, size=n_groups, p=self._rle_manager.weights)
-        slices = self._rle_manager.slices_from_classes(np.repeat(group_classes, group_chunks)[:n_slices], self.rng)
+        group_classes = rng.choice(self._rle_manager.codes, size=n_groups, p=self._rle_manager.weights)
+        slices = self._rle_manager.slices_from_classes(np.repeat(group_classes, group_chunks)[:n_slices], rng)
         if remainder > 0:
             last = int(slices[-1].start)
             slices[-1] = slice(last, last + remainder)
@@ -267,5 +258,5 @@ class ClassSampler(Sampler):
                     continue
             for batch in splits:
                 # can't vectorize this because we need to return a list, not ndarray
-                self._rng.shuffle(batch)
+                rng.shuffle(batch)
             yield {"requests": list(window), "splits": splits}
