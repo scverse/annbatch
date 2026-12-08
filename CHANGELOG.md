@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning][].
 - `rng` must be a {class}`numpy.random.Generator` in {class}`~annbatch.abc.Sampler`
 - `preload_to_gpu` now only applies to `cupy` handling in-memory instead of loading the {class}`torch.Tensor` to the GPU. We recommend calling We recommend `.cuda(non_blocking=True, **kwargs)`.
 
+### Deprecated
+
+- {class}`~annbatch.samplers.WeightedClassSampler` subclassing {class}`~annbatch.samplers.ClassSampler`: checks against `ClassSampler` warn; use `isinstance(s, (WeightedClassSampler, ClassSampler))`. Until then `ClassSampler` can't be mixed with a {class}`typing.Protocol`.
+
 ### Fixed
 
 - Editing the `classes` categorical in place after building a {class}`~annbatch.samplers.ClassSampler` or {class}`~annbatch.samplers.WeightedClassSampler` reached the sampler, and its next `mask` change rebuilt the runs from the edited codes. Samplers now keep their own copy.
