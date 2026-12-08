@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning][].
 ### Feature
 
 - {class}`~annbatch.Loader` now yields all `obsm` and `layers` that are passed in with an {class}`anndata.AnnData` object.
+- New {class}`~annbatch.samplers.BoundClassSampler`: draws each batch from the class of the matching batch of a {class}`~annbatch.samplers.ClassSampler` or {class}`~annbatch.samplers.BoundClassSampler` it replays, so a second dataset (e.g. controls) stays paired with the first every pass.
+- {class}`~annbatch.samplers.ClassSampler` and {class}`~annbatch.samplers.BoundClassSampler` expose their `classes` as a read-only property.
 
 ### Breaking
 
