@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning][].
 - `copy.copy` of a {class}`~annbatch.abc.Sampler` now raises {class}`TypeError`: a shallow copy shares the sampler's random number generator and state. Use `copy.deepcopy`.
 - Seeded output of {class}`~annbatch.samplers.RandomSampler`, {class}`~annbatch.samplers.ClassSampler` and {class}`~annbatch.samplers.WeightedClassSampler` differs from 0.3.1, since each pass now draws from its own generator (see Fixed).
 
+### Deprecated
+
+- {class}`~annbatch.samplers.WeightedClassSampler` subclassing {class}`~annbatch.samplers.ClassSampler`: checks against `ClassSampler` warn; use `isinstance(s, (WeightedClassSampler, ClassSampler))`. Until then `ClassSampler` can't be mixed with a {class}`typing.Protocol`.
+
 ### Fixed
 
 - A {class}`~annbatch.samplers.ClassSampler` or {class}`~annbatch.samplers.WeightedClassSampler` deep-copied or pickled during a pass refused every later `mask` change.
