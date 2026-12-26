@@ -57,7 +57,8 @@ def _read_obs_dataframe(obs_group: zarr.Group | h5py.Group, columns: None | list
 
 def _default_load_adata[T: zarr.Group | h5py.Group | PathLike[str] | str](x: T) -> ad.AnnData:
     # https://github.com/scverse/anndata/issues/2475 for load_annotation_index
-    adata = ad.experimental.read_lazy(x, load_annotation_index=Version(version("pandas")) >= Version("3"))
+    load_index = Version(version("pandas")) >= Version("3")
+    adata = ad.experimental.read_lazy(x, load_annotation_index=load_index)
     if not isinstance(x, zarr.Group | h5py.Group):
         group = (
             h5py.File(adata.file.filename, mode="r")
@@ -70,7 +71,7 @@ def _default_load_adata[T: zarr.Group | h5py.Group | PathLike[str] | str](x: T) 
     # TODO: Bug with empty columns: https://github.com/scverse/anndata/pull/2307
     # Only one column at a time will be loaded so we will hopefully pick up the benefit of loading into memory by the cache without having memory pressure.
     if len(adata.obs.columns) > 0:
-        adata.obs = ad.experimental.read_elem_lazy(group["obs"], chunks=(-1,), use_range_index=True)
+        adata.obs = ad.experimental.read_elem_lazy(group["obs"], chunks=(-1,), use_range_index=not load_index)
         for col in adata.obs.columns:
             # Nullables / categoricals have bad performance characteristics when concatenating using dask
             if pd.api.types.is_extension_array_dtype(adata.obs[col].dtype):
