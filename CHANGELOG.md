@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning][].
 
 ### Fixed
 
+- {class}`~annbatch.Loader` now reads dense Zarr arrays correctly when a row spans multiple column chunks or shards.
 - Editing the `classes` categorical in place after building a {class}`~annbatch.samplers.ClassSampler` or {class}`~annbatch.samplers.WeightedClassSampler` reached the sampler, and its next `mask` change rebuilt the runs from the edited codes. Samplers now keep their own copy.
 
 ## [0.3.1]
