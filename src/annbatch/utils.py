@@ -64,13 +64,15 @@ class MultiBasicIndexer(zarr.core.indexing.Indexer):
         self.indexers = indexers
 
     def __iter__(self):
-        total = 0
-        for i in self.indexers:
-            for c in i:
-                out_selection = c[2]
-                gap = out_selection[0].stop - out_selection[0].start
-                yield type(c)(c[0], c[1], (slice(total, total + gap), *out_selection[1:]), c[3])
-                total += gap
+        row_offset = 0
+        for indexer in self.indexers:
+            for chunk in indexer:
+                selection = chunk.out_selection
+                rows = selection[0]
+                shifted = slice(row_offset + rows.start, row_offset + rows.stop, rows.step)
+                yield chunk._replace(out_selection=(shifted, *selection[1:]))
+            # Chunks along other axes share output rows. Advance once per row range.
+            row_offset += indexer.shape[0]
 
 
 def _spawn_worker_rng(rng: np.random.Generator, worker_id: int) -> np.random.Generator:

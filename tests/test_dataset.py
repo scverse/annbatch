@@ -873,6 +873,16 @@ class _FixedRequestSampler(SequentialSampler):
         yield {"requests": self._requests, "splits": self._splits}
 
 
+def test_dense_column_chunks():
+    x = np.arange(25).reshape(5, 5)
+    dataset = zarr.array(x, chunks=(2, 3))
+    sampler = _FixedRequestSampler(
+        requests=[slice(3, 5), slice(0, 2)], splits=[np.arange(4)], chunk_size=2, preload_nchunks=2, batch_size=4
+    )
+    (batch,) = Loader(batch_sampler=sampler, preload_to_gpu=False).add_dataset(dataset)
+    np.testing.assert_array_equal(batch["X"], x[[3, 4, 0, 1]])
+
+
 # Rows in dataset 0 (``n_cells_per_shard`` in the fixture): ds0 -> global [0, _N0), ds1 -> [_N0, ...).
 # Hard-coded so the requests below can be plain literals; the test asserts it still matches the fixture.
 _N0 = 200
